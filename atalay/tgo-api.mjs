@@ -100,6 +100,7 @@ export async function adresler(sayfa, token) {
   const d = await iste(sayfa, { url: `${API_BASE}/web-user-apimemberaddress-santral/addresses`, token }, 'adresler');
   return (d?.addresses || d || []).map((a) => ({
     id: a.id, addressName: a.addressName, addressLine: a.addressLine, neighborhoodName: a.neighborhoodName,
+    addressType: a.addressType ?? null, company: a.company ?? null,
     districtName: a.districtName, cityName: a.cityName, latitude: a.latitude, longitude: a.longitude,
   }));
 }
@@ -167,10 +168,10 @@ export async function urunAyrintisi(sayfa, token, restoranId, urunId, lat, lng) 
   };
 }
 
-export async function teslimatAdresiSec(sayfa, token, adresId) {
+export async function teslimatAdresiSec(sayfa, token, adresId, faturaAdresId = null) {
   await iste(sayfa, {
     url: `${API_BASE}/web-checkout-apicheckout-santral/shipping`, method: 'POST', token,
-    govde: { shippingAddressId: Number(adresId), invoiceAddressId: Number(adresId) },
+    govde: { shippingAddressId: Number(adresId), invoiceAddressId: Number(faturaAdresId ?? adresId) },
   }, 'teslimat adresi');
 }
 

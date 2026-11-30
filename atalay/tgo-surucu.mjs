@@ -244,7 +244,9 @@ async function calistir(baglam, acilanlar) {
       if (!Array.isArray(kalemler) || !kalemler.length || kalemler.length > 15) throw new SurucuHatasi('gecersiz', '1-15 kalem gerekli');
 
       const adres = await adresSec(sayfa, t);
-      await tgo.teslimatAdresiSec(sayfa, t, adres.id);
+      // Fatura şirkete kesilsin: hesapta kurumsal adres (vergi numaralı) varsa fatura adresi odur, yoksa teslimat adresi.
+      const faturaAdresi = (await tgo.adresler(sayfa, t)).find((a) => a.addressType === 'CORPORATE') || null;
+      await tgo.teslimatAdresiSec(sayfa, t, adres.id, faturaAdresi?.id ?? null);
       await bekle();
       await tgo.sepetiBosalt(sayfa, t).catch(() => {});
       await bekle();
@@ -268,7 +270,8 @@ async function calistir(baglam, acilanlar) {
       const kart = kartSec(await tgo.kayitliKartlar(odeme, t));
       return {
         restoran: { id, ad: m.info.name, teslim: m.info.deliveryTime, min_sepet: m.info.minOrderPrice },
-        adres: adres.ozet, adres_id: adres.id, girisli: true, eklenenler, kart, sepet: sepetOzeti(hazir),
+        adres: adres.ozet, adres_id: adres.id, fatura: faturaAdresi ? (faturaAdresi.company || faturaAdresi.addressName) : null,
+        girisli: true, eklenenler, kart, sepet: sepetOzeti(hazir),
       };
     }
 
