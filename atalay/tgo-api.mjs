@@ -197,6 +197,13 @@ export async function sepet(sayfa, token) {
 
 export async function sepetiBosalt(sayfa, token) {
   await iste(sayfa, { url: `${API_BASE}/web-checkout-apicheckout-santral/carts`, method: 'DELETE', token }, 'sepeti boşalt');
+  // Ödeme sayfası açılmış sepette toplu silme bazen kalemi bırakıyor (30.11.2026): kalanlar tek tek silinir.
+  for (let i = 0; i < 15; i++) {
+    const kalan = (await sepet(sayfa, token)).storeGroups.flatMap((g) => g.products);
+    if (!kalan.length) return;
+    await iste(sayfa, { url: `${API_BASE}/web-checkout-apicheckout-santral/carts/items/${encodeURIComponent(kalan[0].itemId)}`, method: 'DELETE', token }, 'kalem sil');
+  }
+  throw new TgoHatasi('istek', 'sepet boşaltılamadı');
 }
 
 export async function odemeyeHazir(sayfa, token) {
