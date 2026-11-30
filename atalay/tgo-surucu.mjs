@@ -58,10 +58,27 @@ async function jeton(baglam) {
   return cerez.value;
 }
 
+// Sayfa yalnız istekleri tgoyemek.com kökeninden atmak için açılır; tam yüklenmesi beklenmez. Makine yükü 60-100'e
+// çıkınca `domcontentloaded` 45 sn'de gelmiyordu (30.11.2026): yanıtın gelmesi (`commit`) yeter, iki kez denenir.
+async function git(sayfa, url, ne) {
+  let son;
+  for (let deneme = 1; deneme <= 2; deneme++) {
+    try {
+      await sayfa.goto(url, { waitUntil: 'commit', timeout: 60_000 });
+      await sayfa.waitForLoadState('domcontentloaded', { timeout: 20_000 }).catch(() => {});
+      return;
+    } catch (e) {
+      son = e;
+      await bekle(2000, 4000);
+    }
+  }
+  throw new SurucuHatasi('zaman_asimi', `${ne} açılamadı (makine yoğun olabilir): ${String(son?.message || son).split('\n')[0].slice(0, 160)}`);
+}
+
 async function tgoSekmesi(baglam) {
   const sayfa = await baglam.newPage();
-  await sayfa.goto('https://tgoyemek.com/', { waitUntil: 'domcontentloaded', timeout: 45_000 });
-  await bekle(1500, 2800);
+  await git(sayfa, 'https://tgoyemek.com/', 'Trendyol Go sayfası');
+  await bekle(1200, 2200);
   return sayfa;
 }
 
@@ -147,7 +164,7 @@ function sepetOzeti(s) {
 
 async function odemeSekmesi(baglam) {
   const s = await baglam.newPage();
-  await s.goto(ODEME_SAYFASI, { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => {});
+  await git(s, ODEME_SAYFASI, 'Trendyol Go ödeme sayfası');
   await bekle(1000, 1800);
   return s;
 }
@@ -298,10 +315,74 @@ async function calistir(baglam, acilanlar) {
   }
 }
 
+// Aynı anda tek sürücü: MCP'den arama ile kuyruktaki sepet işi aynı `yemek` oturumunu paylaşır. Kilit sahibinin
+// süreci ölmüşse kilit bayattır ve alınır.
+const KILIT = path.join(HOME, '.atl/run/yemek-surucu.lock');
+async function kilitAl(azamiMs = 150_000) {
+  fs.mkdirSync(path.dirname(KILIT), { recursive: true });
+  const bitis = Date.now() + azamiMs;
+  for (;;) {
+    try {
+      fs.writeFileSync(KILIT, String(process.pid), { flag: 'wx' });
+      return () => { try { if (fs.readFileSync(KILIT, 'utf8') === String(process.pid)) fs.rmSync(KILIT); } catch {} };
+    } catch {
+      const pid = Number(fs.readFileSync(KILIT, 'utf8').trim() || 0);
+      let canli = false;
+      try { if (pid > 0) { process.kill(pid, 0); canli = true; } } catch {}
+      if (!canli) { fs.rmSync(KILIT, { force: true }); continue; }
+      if (Date.now() > bitis) throw new SurucuHatasi('mesgul', 'Trendyol Go sürücüsü başka bir işle meşgul');
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
+// Önceki koşudan kalan `yemek` sekmeleri (süreç öldürülünce kapanmayanlar) kapatılır. Asılı kalan sekme Playwright'ın
+// bağlantısını kilitliyordu: 30.11.2026'da Horizon yeniden başlayınca kalan sekme yüzünden sonraki her komut
+// `connectOverCDP Timeout 30000ms` ile düştü. Kilit alınmışken çağrılır; o an başka yemek koşusu yoktur.
+async function artiklariKapat() {
+  const kayit = await import(path.join(TARAYICI, 'sahiplik.mjs'));
+  const acik = new Set((await kayit.sekmeler().catch(() => [])).map((t) => t.id));
+  let kapanan = 0;
+  for (const id of kayit.benimkiler('yemek')) {
+    if (acik.has(id) && await kayit.sekmeKapat(id)) kapanan++;
+    kayit.sahipSil(id, 'yemek');
+  }
+  return kapanan;
+}
+
 async function ana() {
-  const { tarayiciyaBaglan } = await import(path.join(TARAYICI, 'baglan.mjs'));
-  const { baglam, kapat } = await tarayiciyaBaglan({ oturum: 'yemek' });
+  let kilidiBirak = () => {};
+  let baglanti;
+  try {
+    kilidiBirak = await kilitAl();
+    await artiklariKapat();
+    const { tarayiciyaBaglan } = await import(path.join(TARAYICI, 'baglan.mjs'));
+    for (let deneme = 1; !baglanti; deneme++) {
+      try {
+        baglanti = await tarayiciyaBaglan({ oturum: 'yemek', zamanAsimi: 60_000 });
+      } catch (e) {
+        if (deneme >= 2) throw new SurucuHatasi('tarayici', 'Kalıcı tarayıcıya bağlanılamadı: ' + String(e?.message || e).split('\n')[0].slice(0, 200));
+        await artiklariKapat();
+        await bekle(3000, 5000);
+      }
+    }
+  } catch (e) {
+    kilidiBirak();
+    if (e instanceof SurucuHatasi) yaz({ ok: false, komut, hata: e.kod, mesaj: e.message });
+    else yaz({ ok: false, komut, hata: 'tarayici', mesaj: String(e?.message || e).split('\n')[0].slice(0, 300) });
+    return;
+  }
+  const { baglam, kapat } = baglanti;
   const acilanlar = [];
+  // Süreç durdurulursa (Horizon yeniden başlarken SIGTERM) sekmeler kapatılır, kilit bırakılır.
+  const durdur = async () => {
+    for (const s of acilanlar) await s.close().catch(() => {});
+    await kapat().catch(() => {});
+    kilidiBirak();
+    process.exit(143);
+  };
+  process.once('SIGTERM', durdur);
+  process.once('SIGINT', durdur);
   try {
     yaz({ ok: true, komut, ...(await calistir(baglam, acilanlar)) });
   } catch (e) {
@@ -311,6 +392,7 @@ async function ana() {
   } finally {
     for (const s of acilanlar) await s.close().catch(() => {});
     await kapat();
+    kilidiBirak();
   }
 }
 
