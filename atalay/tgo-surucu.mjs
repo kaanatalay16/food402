@@ -73,8 +73,20 @@ function girisGerekli(t) {
 async function adresSec(sayfa, t) {
   const liste = await tgo.adresler(sayfa, t);
   if (!liste.length) throw new SurucuHatasi('adres_yok', 'Trendyol Go hesabında kayıtlı adres yok');
+  // Sıra: açık seçim (--adres-adi), sitenin başlıkta seçili gösterdiği adres ("Ev (Küçükbakkalköy Mah)"), adı "Ev"
+  // olan. API listesi seçili adresi başa koymuyor (30.11.2026: ilk sırada başka şehirdeki adres vardı); hiçbiri
+  // tutmazsa sepet kurulmaz, yanlış adrese sipariş riski alınmaz.
   const ad = arg('adres-adi');
-  const adres = (ad && liste.find((a) => normal(a.addressName) === normal(ad))) || liste[0];
+  const sitedeki = await sayfa.evaluate(() => {
+    const m = (document.querySelector('header')?.innerText || '').match(/^(.+?) \(([^)]+)\)\s*$/m);
+    return m ? { ad: m[1].trim(), semt: m[2].trim() } : null;
+  }).catch(() => null);
+  const adres = (ad && liste.find((a) => normal(a.addressName) === normal(ad)))
+    || (sitedeki && liste.find((a) => normal(a.addressName) === normal(sitedeki.ad) && normal(a.neighborhoodName) === normal(sitedeki.semt)))
+    || liste.find((a) => normal(a.addressName) === 'ev');
+  if (!adres) {
+    throw new SurucuHatasi('adres_secilmedi', 'Teslimat adresi belirlenemedi; yemek tercihlerine adres adı yaz', { adresler: liste.map((a) => a.addressName) });
+  }
   return { ...adres, ozet: [adres.addressName, adres.neighborhoodName, adres.districtName].filter(Boolean).join(' · ') };
 }
 
