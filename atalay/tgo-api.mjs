@@ -236,6 +236,43 @@ export async function siparisler(sayfa, token) {
   }));
 }
 
+/**
+ * Restoranın faturası (sitedeki "Fatura Görüntüle" aynı ucu çağırır). Cevap PDF ise baytlar, JSON içinde adres varsa o
+ * adresten PDF indirilir (yalnız https). Fatura yüklenmemişse { yok: true }.
+ */
+export async function faturaIndir(sayfa, token, siparisId) {
+  const indir = (url, yetki) => sayfa.evaluate(async ({ url, yetki }) => {
+    const r = await fetch(url, {
+      headers: yetki ? { Authorization: `Bearer ${yetki}`, Accept: 'application/pdf, application/json, */*', 'x-correlationid': crypto.randomUUID(), pid: crypto.randomUUID(), sid: crypto.randomUUID() } : {},
+      credentials: yetki ? 'include' : 'omit',
+    });
+    const tip = r.headers.get('content-type') || '';
+    const b = new Uint8Array(await r.arrayBuffer());
+    let ikili = '';
+    for (let i = 0; i < b.length; i += 0x8000) ikili += String.fromCharCode(...b.subarray(i, i + 0x8000));
+    return { status: r.status, tip, b64: btoa(ikili) };
+  }, { url, yetki });
+
+  const c = await indir(`${API_BASE}/web-checkout-apicheckout-santral/download-invoice/${encodeURIComponent(String(siparisId))}`, token);
+  const veri = Buffer.from(c.b64, 'base64');
+  const pdfMi = (b) => b.length > 4 && b.subarray(0, 5).toString('latin1') === '%PDF-';
+  if (c.status === 401) throw new TgoHatasi('giris_gerekli', 'Trendyol Go oturumu kapalı', 401);
+  if (c.status === 404) return { yok: true };
+  if (c.status < 200 || c.status >= 300) throw new TgoHatasi('istek', `fatura: ${c.status}`, c.status);
+  if (pdfMi(veri)) return { pdf: veri, tip: c.tip };
+
+  let json = null;
+  try { json = JSON.parse(veri.toString('utf8')); } catch {}
+  const adres = json && (json.url || json.invoiceUrl || json.downloadUrl || json.link || json.data?.url);
+  if (typeof adres === 'string' && /^https:\/\//.test(adres)) {
+    const d = await indir(adres, null);
+    const b = Buffer.from(d.b64, 'base64');
+    if (d.status === 200 && pdfMi(b)) return { pdf: b, tip: d.tip };
+    return { tip: d.tip, ozet: `adres ${new URL(adres).hostname} PDF döndürmedi (${d.status})` };
+  }
+  return { tip: c.tip, ozet: veri.toString('utf8').slice(0, 200) };
+}
+
 export async function siparisAyrintisi(sayfa, token, siparisId) {
   const d = await iste(sayfa, { url: `${API_BASE}/web-checkout-apicheckout-santral/orders/detail?${new URLSearchParams({ orderId: String(siparisId) })}`, token }, 'sipariş ayrıntısı');
   const item = d?.shipment?.items?.[0];

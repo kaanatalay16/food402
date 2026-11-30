@@ -109,6 +109,8 @@ async function adresSec(sayfa, t) {
 
 // Ürün ayrıntısından sepete gidecek seçimleri kurar. İstenen seçenek adıyla eşleşir; seçimi yapılmamış zorunlu
 // grupta önceden seçili, yoksa ücretsiz, yoksa popüler ilk seçenek alınır ve `otomatik` diye bildirilir.
+const OLUMSUZ = /istemiyorum|istemem|olmasin|olmadan|gerek yok|hayir/; // normal() sonrası (ASCII, küçük harf)
+
 export function secimleriKur(ayrinti, istenenler = []) {
   const istenen = istenenler.map(normal);
   const modifierProducts = [];
@@ -119,7 +121,10 @@ export function secimleriKur(ayrinti, istenenler = []) {
     let secilen = eslesen.slice(0, Math.max(1, g.maxSelections || 1));
     let otomatik = false;
     if (!secilen.length && (g.minSelections || 0) > 0) {
-      const aday = g.options.find((o) => o.selected) || g.options.find((o) => !o.price) || g.options.find((o) => o.isPopular);
+      // Diyet (Kaan, 30.11.2026): ekmek, sos, promosyon gibi eklentide varsayılan "istemiyorum"dur. Sonra önceden
+      // seçili, sonra ücretsiz, sonra popüler seçenek.
+      const aday = g.options.find((o) => OLUMSUZ.test(normal(o.name))) || g.options.find((o) => o.selected)
+        || g.options.find((o) => !o.price) || g.options.find((o) => o.isPopular);
       if (!aday) {
         throw new SurucuHatasi('secenek_gerekli', `"${ayrinti.productName}" için "${g.title}" seçimi gerekli`, {
           bolum: g.title, secenekler: g.options.slice(0, 12).map((o) => `${o.name} (${o.price} TL)`),
@@ -295,7 +300,31 @@ async function calistir(baglam, acilanlar) {
       await bekle(900, 1600);
       const sonuc = await tgo.odemeYap(odeme, t, kart);
       if (sonuc.ucBoyut) return { durum: '3d_gerekli', toplam };
-      return { durum: 'verildi', siparis_no: sonuc.siparisNo ? String(sonuc.siparisNo) : null, toplam, kart: kart.maskedCardNumber };
+      // Ödeme cevabı sipariş numarası döndürmüyor (30.11.2026, ilk gerçek sipariş): geçmişteki en yeni, aynı tutarlı sipariş.
+      let no = sonuc.siparisNo ? String(sonuc.siparisNo) : null;
+      if (!no) {
+        await bekle(2500, 4000);
+        const son = (await tgo.siparisler(sayfa, t).catch(() => []))[0];
+        if (son && Math.abs(Number(son.totalPrice) - toplam) < 0.01) no = String(son.id);
+      }
+      return { durum: 'verildi', siparis_no: no, toplam, kart: kart.maskedCardNumber };
+    }
+
+    case 'fatura': {
+      // Restoranın kestiği e-Arşiv fatura (sitedeki "Fatura Görüntüle"). Restoran yüklemediyse uç 404
+      // `customer.invoice.not.found` döner; bu hata değil, "henüz yok"tur.
+      girisGerekli(t);
+      const no = String(arg('siparis-no', ''));
+      if (!/^\d{6,20}$/.test(no)) throw new SurucuHatasi('gecersiz', '--siparis-no sayısal olmalı');
+      const dizin = process.env.YEMEK_FATURA_DIZIN;
+      if (!dizin) throw new SurucuHatasi('gecersiz', 'YEMEK_FATURA_DIZIN verilmedi');
+      const c = await tgo.faturaIndir(sayfa, t, no);
+      if (c.yok) return { durum: 'yok' };
+      if (!c.pdf) return { durum: 'bilinmeyen', tip: c.tip, ozet: c.ozet };
+      fs.mkdirSync(dizin, { recursive: true, mode: 0o700 });
+      const yol = path.join(dizin, `tgo-${no}.pdf`);
+      fs.writeFileSync(yol, c.pdf, { mode: 0o600 });
+      return { durum: 'indirildi', yol, boy: c.pdf.length };
     }
 
     case 'siparis-durum': {
