@@ -28,6 +28,7 @@ const TARAYICI = process.env.YEMEK_TARAYICI_DIZIN || path.join(HOME, 'projects/a
 const ONAY_DIZIN = process.env.YEMEK_ONAY_DIZIN || path.join(HOME, 'projects/atalay.one/laravel/storage/app/yemek/onay');
 // Girişsiz aramada kullanılan konum (Ataşehir Bulvarı). Girişliyken kayıtlı adresin konumu kullanılır.
 const VARSAYILAN_KONUM = (process.env.YEMEK_VARSAYILAN_KONUM || '40.99251,29.12698').split(',').map(Number);
+const VARSAYILAN_NOT = 'LÜTFEN FİŞİ / SLİPİ POŞETE MUTLAKA KOYUN, fatura için gerekiyor. Teşekkürler.';
 const ODEME_SAYFASI = 'https://payment.tgoapps.com/v3/tgo/card-fragment?application-id=1&storefront-id=1&culture=tr-TR';
 
 const komut = process.argv[2] || '';
@@ -265,13 +266,18 @@ async function calistir(baglam, acilanlar) {
       await bekle();
       await tgo.sepeteEkle(sayfa, t, { storeId: id, items, latitude: adres.latitude, longitude: adres.longitude });
       await bekle();
+      // Kaan faturayı poşetteki fiş/slipten işler (30.11.2026): her siparişin notu bunu vurgular.
+      const not = String(arg('not', VARSAYILAN_NOT)).slice(0, 250);
+      const tercih = { noServiceWare: !bayrak('servis-iste'), contactlessDelivery: !bayrak('temasli'), dontRingBell: !bayrak('zile-bas') };
+      await tgo.siparisNotu(sayfa, t, { customerNote: not, ...tercih });
+      await bekle();
       const hazir = await tgo.odemeyeHazir(sayfa, t);
       const odeme = await ac(odemeSekmesi);
       const kart = kartSec(await tgo.kayitliKartlar(odeme, t));
       return {
         restoran: { id, ad: m.info.name, teslim: m.info.deliveryTime, min_sepet: m.info.minOrderPrice },
         adres: adres.ozet, adres_id: adres.id, fatura: faturaAdresi ? (faturaAdresi.company || faturaAdresi.addressName) : null,
-        girisli: true, eklenenler, kart, sepet: sepetOzeti(hazir),
+        girisli: true, eklenenler, kart, not, tercih, sepet: sepetOzeti(hazir),
       };
     }
 
@@ -299,7 +305,11 @@ async function calistir(baglam, acilanlar) {
       const kartlar = await tgo.kayitliKartlar(odeme, t);
       const kart = kartlar.find((k) => k.cardId === onay.kart_id);
       if (!kart) throw new SurucuHatasi('kart_yok', 'onaylanan kart hesapta yok');
-      if (bayrak('kuru')) return { durum: 'kuru', toplam, kart: kart.maskedCardNumber };
+      // Site notu "Siparişi Onayla"da, ödemeden hemen önce gönderiyor (ödeme sayfası notu sunucudan geri okumuyor).
+      // Aynısı: fiş/slip notu ve teslimat tercihleri ödemeden önce bir kez daha yazılır.
+      const not = String(onay.not || VARSAYILAN_NOT).slice(0, 250);
+      await tgo.siparisNotu(sayfa, t, { customerNote: not, noServiceWare: true, contactlessDelivery: true, dontRingBell: true });
+      if (bayrak('kuru')) return { durum: 'kuru', toplam, kart: kart.maskedCardNumber, not };
       await bekle(900, 1600);
       const sonuc = await tgo.odemeYap(odeme, t, kart);
       if (sonuc.ucBoyut) return { durum: '3d_gerekli', toplam };

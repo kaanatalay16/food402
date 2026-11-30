@@ -183,6 +183,14 @@ export async function sepeteEkle(sayfa, token, { storeId, items, latitude, longi
   return sepetCevabi(d);
 }
 
+/** Sipariş notu ve teslimat tercihleri (food402 updateCustomerNote). */
+export async function siparisNotu(sayfa, token, { customerNote, noServiceWare, contactlessDelivery, dontRingBell }) {
+  await iste(sayfa, {
+    url: `${API_BASE}/web-checkout-apicheckout-santral/carts/customerNote`, method: 'PUT', token,
+    govde: { customerNote: String(customerNote).slice(0, 250), noServiceWare: !!noServiceWare, contactlessDelivery: !!contactlessDelivery, dontRingBell: !!dontRingBell },
+  }, 'sipariş notu');
+}
+
 export async function sepet(sayfa, token) {
   return sepetCevabi(await iste(sayfa, { url: `${API_BASE}/web-checkout-apicheckout-santral/carts`, token }, 'sepet'));
 }
