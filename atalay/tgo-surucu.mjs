@@ -13,6 +13,8 @@
 //   node tgo-surucu.mjs bosalt
 //   node tgo-surucu.mjs siparis-ver --siparis <id> --token <tek kullanımlık> [--kuru]
 //   node tgo-surucu.mjs siparis-durum [--siparis-no <id>]
+//   node tgo-surucu.mjs fis-talep --siparis-no <id> --aciklama '<en çok 150 karakter>' [--kuru]
+//   node tgo-surucu.mjs fis-talepleri
 //
 // Sipariş yalnız Kaan'ın Atalay One'daki "Onayla" dokunuşuyla verilir: `siparis-ver`, atalay.one'ın o dokunuşla
 // yazdığı tek kullanımlık onay dosyasını (YEMEK_ONAY_DIZIN/<id>.json: token, toplam, kart, son geçerlilik) okur ve
@@ -22,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as tgo from './tgo-api.mjs';
+import * as asistan from './tgo-asistan.mjs';
 
 const HOME = os.homedir();
 const TARAYICI = process.env.YEMEK_TARAYICI_DIZIN || path.join(HOME, 'projects/atl/services/tarayici');
@@ -79,6 +82,13 @@ async function git(sayfa, url, ne) {
 async function tgoSekmesi(baglam) {
   const sayfa = await baglam.newPage();
   await git(sayfa, 'https://tgoyemek.com/', 'Trendyol Go sayfası');
+  await bekle(1200, 2200);
+  return sayfa;
+}
+
+async function asistanSekmesi(baglam) {
+  const sayfa = await baglam.newPage();
+  await git(sayfa, asistan.ASISTAN_SAYFA, 'Trendyol Go asistanı');
   await bekle(1200, 2200);
   return sayfa;
 }
@@ -350,6 +360,27 @@ async function calistir(baglam, acilanlar) {
       }
       const liste = await tgo.siparisler(sayfa, t);
       return { durum: liste[0] ? 'liste' : 'bilinmiyor', ozet: liste[0] ? `${liste[0].store} · ${liste[0].statusText}` : null, siparisler: liste };
+    }
+
+    case 'fis-talep': {
+      // Sitedeki Asistan → Teslim Edilen Sipariş İşlemleri → "Fiş gelmedi." talebi (tgo-asistan.mjs). Aynı teslimata
+      // talep varsa yenisi açılmaz. İstekler assistant.tgoapps.com sekmesinden (CORS yalnız oraya açık).
+      girisGerekli(t);
+      const no = String(arg('siparis-no', ''));
+      if (!/^\d{6,20}$/.test(no)) throw new SurucuHatasi('gecersiz', '--siparis-no sayısal olmalı');
+      const as = await ac(asistanSekmesi);
+      try {
+        return await asistan.fisTalebiAc(as, t, { siparisNo: no, aciklama: arg('aciklama', ''), kuru: bayrak('kuru'), bekle: () => bekle(900, 2000) });
+      } catch (e) {
+        if (e instanceof asistan.AsistanHatasi) throw new SurucuHatasi(e.kod, e.message);
+        throw e;
+      }
+    }
+
+    case 'fis-talepleri': {
+      girisGerekli(t);
+      const as = await ac(asistanSekmesi);
+      return { talepler: await asistan.talepler(as, t, () => bekle(900, 2000)) };
     }
 
     default:
