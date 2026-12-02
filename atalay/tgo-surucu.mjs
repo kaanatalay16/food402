@@ -93,13 +93,26 @@ async function asistanSekmesi(baglam) {
   return sayfa;
 }
 
+// Oturum ölçümü girişli bir uca bakar (02.12.2026, Kaan: "düştü deyip duruyor, aslında düşmemiş"). Çerezin varlığı
+// yetmez: sunucu jetonu reddetmişse adres listesi 401 döner, giriş düşmüştür. Yalnız 401 (`giris_gerekli`) girişsiz
+// sayılır; zaman aşımı ve diğer hatalar fırlatılır, atalay.one onları "ölçülemedi" diye ayrı tutar.
+export async function oturumOlc(t, adresleriGetir) {
+  if (!t) return { girisli: false, adresler: null };
+  try {
+    return { girisli: true, adresler: await adresleriGetir() };
+  } catch (e) {
+    if (e?.kod === 'giris_gerekli') return { girisli: false, adresler: null };
+    throw e;
+  }
+}
+
 function girisGerekli(t) {
   if (!t) throw new SurucuHatasi('giris_gerekli', 'Trendyol Go oturumu kapalı: kalıcı tarayıcıda tgoyemek.com girişi gerekli');
   return t;
 }
 
-async function adresSec(sayfa, t) {
-  const liste = await tgo.adresler(sayfa, t);
+async function adresSec(sayfa, t, hazirListe = null) {
+  const liste = hazirListe ?? await tgo.adresler(sayfa, t);
   if (!liste.length) throw new SurucuHatasi('adres_yok', 'Trendyol Go hesabında kayıtlı adres yok');
   // Sıra: açık seçim (--adres-adi), sitenin başlıkta seçili gösterdiği adres ("Ev (Küçükbakkalköy Mah)"), adı "Ev"
   // olan. API listesi seçili adresi başa koymuyor (30.11.2026: ilk sırada başka şehirdeki adres vardı); hiçbiri
@@ -223,9 +236,10 @@ async function calistir(baglam, acilanlar) {
 
   switch (komut) {
     case 'durum': {
-      if (!t) return { girisli: false, adres: null };
-      const adres = await adresSec(sayfa, t).catch(() => null);
-      return { girisli: true, adres: adres?.ozet ?? null };
+      const o = await oturumOlc(t, () => tgo.adresler(sayfa, t));
+      if (!o.girisli) return { girisli: false, adres: null, olcum: t ? 'adresler_401' : 'cerez_yok' };
+      const adres = await adresSec(sayfa, t, o.adresler).catch(() => null);
+      return { girisli: true, adres: adres?.ozet ?? null, olcum: 'adresler_200' };
     }
 
     case 'ara': {
