@@ -175,6 +175,16 @@ export function secimleriKur(ayrinti, istenenler = [], icecek = { yasak: [], ter
   return { modifierProducts, secimler };
 }
 
+/** Restoran sipariş almıyorsa (kapalı ya da geçici kapalı) çalışma saatiyle `restoran_kapali` fırlatır. */
+export function restoranAcikOlmali(info) {
+  if (!info?.closed && !info?.tempClosed && (!info?.status || info.status === 'OPEN')) return;
+  const saat = info?.workingHours ? ` (çalışma saatleri ${info.workingHours})` : '';
+  const ne = info?.tempClosed ? 'geçici olarak kapalı' : 'şu an kapalı';
+  throw new SurucuHatasi('restoran_kapali', `"${info?.name ?? 'Restoran'}" ${ne}${saat}; sepet kurulmadı`, {
+    restoran: info?.name ?? null, calisma_saatleri: info?.workingHours || null,
+  });
+}
+
 export function urunBul(menu, ad) {
   const hedef = normal(ad);
   const hepsi = menu.categories.flatMap((k) => k.items.map((u) => ({ ...u, kategori: k.name })));
@@ -265,7 +275,7 @@ async function calistir(baglam, acilanlar) {
       const urunler = m.categories.flatMap((k) => k.items.map((u) => ({ kategori: k.name, ad: u.name, aciklama: u.description, fiyat: u.price, id: u.id })))
         .filter((u) => !sorgu || normal(`${u.ad} ${u.kategori} ${u.aciklama}`).includes(sorgu));
       return {
-        restoran: { id: m.info.id, ad: m.info.name, durum: m.info.status, teslim: m.info.deliveryTime, min_sepet: m.info.minOrderPrice },
+        restoran: { id: m.info.id, ad: m.info.name, durum: m.info.status, kapali: !!(m.info.closed || m.info.tempClosed), calisma_saatleri: m.info.workingHours || null, teslim: m.info.deliveryTime, min_sepet: m.info.minOrderPrice },
         urunler: urunler.slice(0, 80),
       };
     }
@@ -281,13 +291,16 @@ async function calistir(baglam, acilanlar) {
       if (!Array.isArray(kalemler) || !kalemler.length || kalemler.length > 15) throw new SurucuHatasi('gecersiz', '1-15 kalem gerekli');
 
       const adres = await adresSec(sayfa, t);
+      // Kapalı restoranda ürün ayrıntısı 404 döner (02.12.2026, #10-#12). Menü önce okunur, kapalıysa var olan sepete
+      // ve adrese dokunulmadan, çalışma saatiyle durulur.
+      const m = await tgo.menu(sayfa, t, id, adres.latitude, adres.longitude);
+      restoranAcikOlmali(m.info);
       // Fatura şirkete kesilsin: hesapta kurumsal adres (vergi numaralı) varsa fatura adresi odur, yoksa teslimat adresi.
       const faturaAdresi = (await tgo.adresler(sayfa, t)).find((a) => a.addressType === 'CORPORATE') || null;
       await tgo.teslimatAdresiSec(sayfa, t, adres.id, faturaAdresi?.id ?? null);
       await bekle();
       await tgo.sepetiBosalt(sayfa, t).catch(() => {});
       await bekle();
-      const m = await tgo.menu(sayfa, t, id, adres.latitude, adres.longitude);
       const items = [];
       const eklenenler = [];
       for (const k of kalemler) {

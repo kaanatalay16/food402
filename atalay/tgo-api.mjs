@@ -135,6 +135,9 @@ export async function menu(sayfa, token, restoranId, lat, lng) {
       rating: r?.info?.score?.overall ?? 0,
       deliveryTime: r?.info?.deliveryInfo?.eta ?? '',
       minOrderPrice: r?.info?.deliveryInfo?.minPrice ?? 0,
+      closed: r?.info?.closed ?? (r?.info?.status ? r.info.status !== 'OPEN' : false),
+      tempClosed: r?.info?.tempClosed ?? false,
+      workingHours: r?.info?.workingHours ?? '',
     },
     categories: (r?.sections || []).map((s) => ({
       name: s.name,
@@ -145,10 +148,21 @@ export async function menu(sayfa, token, restoranId, lat, lng) {
 
 export async function urunAyrintisi(sayfa, token, restoranId, urunId, lat, lng) {
   const p = new URLSearchParams({ latitude: String(lat), longitude: String(lng) });
-  const d = await iste(sayfa, {
-    url: `${API_BASE}/web-restaurant-apirestaurant-santral/restaurants/${Number(restoranId)}/products/${Number(urunId)}?${p}`,
-    method: 'POST', token, govde: {},
-  }, 'ürün ayrıntısı');
+  // Restoran kapalıyken (çalışma saati dışı ya da geçici kapalı) uç 404 "request is not successful for
+  // get-product-detail external provider" döner (02.12.2026 ölçüldü: aynı restoran açıkken 200). Bu uç adresinin
+  // değiştiği anlamına gelmez; kapalı restoran olarak bildirilir.
+  let d;
+  try {
+    d = await iste(sayfa, {
+      url: `${API_BASE}/web-restaurant-apirestaurant-santral/restaurants/${Number(restoranId)}/products/${Number(urunId)}?${p}`,
+      method: 'POST', token, govde: {},
+    }, 'ürün ayrıntısı');
+  } catch (e) {
+    if (e instanceof TgoHatasi && e.durum === 404 && /get-product-detail/.test(e.message)) {
+      throw new TgoHatasi('restoran_kapali', 'Restoran şu an sipariş almıyor (kapalı); ürün ayrıntısı açılmadı', 404);
+    }
+    throw e;
+  }
   return {
     productId: d?.productId,
     productName: d?.productName,
