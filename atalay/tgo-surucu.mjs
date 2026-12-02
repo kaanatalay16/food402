@@ -122,8 +122,16 @@ async function adresSec(sayfa, t) {
 // grupta önceden seçili, yoksa ücretsiz, yoksa popüler ilk seçenek alınır ve `otomatik` diye bildirilir.
 const OLUMSUZ = /istemiyorum|istemem|olmasin|olmadan|gerek yok|hayir/; // normal() sonrası (ASCII, küçük harf)
 
-export function secimleriKur(ayrinti, istenenler = []) {
+// İçecek kuralı atalay.one'dan gelir (config/yemek.php → icecek; Kaan, 02.12.2026: "ayranı ben çok sevmiyorum"):
+// zorunlu grupta "istemiyorum" yoksa `tercih` sırasıyla su / maden suyu seçilir, `yasak`taki içecek kendiliğinden hiç
+// seçilmez. Eşleşme tam sözcükle, normal() sonrası.
+const sozcukVar = (ad, kelime) => (' ' + normal(ad).replace(/[^a-z0-9]+/g, ' ').trim() + ' ').includes(' ' + kelime + ' ');
+
+export function secimleriKur(ayrinti, istenenler = [], icecek = { yasak: [], tercih: [] }) {
   const istenen = istenenler.map(normal);
+  const yasak = (icecek.yasak || []).map(String);
+  const tercih = (icecek.tercih || []).map(String);
+  const yasakMi = (o) => !OLUMSUZ.test(normal(o.name)) && yasak.some((k) => sozcukVar(o.name, k));
   const modifierProducts = [];
   const secimler = [];
   for (const g of ayrinti.components || []) {
@@ -134,8 +142,10 @@ export function secimleriKur(ayrinti, istenenler = []) {
     if (!secilen.length && (g.minSelections || 0) > 0) {
       // Diyet (Kaan, 30.11.2026): ekmek, sos, promosyon gibi eklentide varsayılan "istemiyorum"dur. Sonra önceden
       // seçili, sonra ücretsiz, sonra popüler seçenek.
-      const aday = g.options.find((o) => OLUMSUZ.test(normal(o.name))) || g.options.find((o) => o.selected)
-        || g.options.find((o) => !o.price) || g.options.find((o) => o.isPopular);
+      const uygun = g.options.filter((o) => !yasakMi(o));
+      const tercihEdilen = tercih.map((t) => uygun.find((o) => sozcukVar(o.name, t))).find(Boolean);
+      const aday = g.options.find((o) => OLUMSUZ.test(normal(o.name))) || tercihEdilen || uygun.find((o) => o.selected)
+        || uygun.find((o) => !o.price) || uygun.find((o) => o.isPopular);
       if (!aday) {
         throw new SurucuHatasi('secenek_gerekli', `"${ayrinti.productName}" için "${g.title}" seçimi gerekli`, {
           bolum: g.title, secenekler: g.options.slice(0, 12).map((o) => `${o.name} (${o.price} TL)`),
@@ -252,6 +262,8 @@ async function calistir(baglam, acilanlar) {
       if (!Number.isInteger(id) || id <= 0) throw new SurucuHatasi('gecersiz', '--restoran sayısal kimlik olmalı');
       let kalemler;
       try { kalemler = JSON.parse(arg('kalemler', '[]')); } catch { throw new SurucuHatasi('gecersiz', '--kalemler JSON değil'); }
+      let icecekKurali = { yasak: [], tercih: [] };
+      try { icecekKurali = { ...icecekKurali, ...JSON.parse(arg('icecek', '{}')) }; } catch { throw new SurucuHatasi('gecersiz', '--icecek JSON değil'); }
       if (!Array.isArray(kalemler) || !kalemler.length || kalemler.length > 15) throw new SurucuHatasi('gecersiz', '1-15 kalem gerekli');
 
       const adres = await adresSec(sayfa, t);
@@ -268,7 +280,7 @@ async function calistir(baglam, acilanlar) {
         const urun = urunBul(m, String(k.ad || ''));
         await bekle();
         const ayrinti = await tgo.urunAyrintisi(sayfa, t, id, urun.id, adres.latitude, adres.longitude);
-        const { modifierProducts, secimler } = secimleriKur(ayrinti, Array.isArray(k.secenekler) ? k.secenekler.map(String) : []);
+        const { modifierProducts, secimler } = secimleriKur(ayrinti, Array.isArray(k.secenekler) ? k.secenekler.map(String) : [], icecekKurali);
         const adet = Math.min(10, Math.max(1, Number(k.adet) || 1));
         items.push({ productId: urun.id, quantity: adet, modifierProducts, ingredientOptions: { excludes: [], includes: [] } });
         eklenenler.push({ istenen: k.ad, eklenen: urun.name, adet, secimler });
